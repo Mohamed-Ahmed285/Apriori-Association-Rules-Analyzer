@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Apriori Association Rules</title>
+    <link
+      rel="stylesheet"
+      href="{{ url_for('static', filename='styles.css') }}"
+    />
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  </head>
+
+  <body>
+    <div class="container">
+      <h1>Apriori Association Rules Analyzer</h1>
+      <p class="subtitle">
+        Discover frequent itemsets and association rules from your transaction
+        data
+      </p>
+
+      <div class="input-section">
+        <div class="form-row">
+          <div class="form-group">
+            <label for="min_support">Minimum Support (0-1):</label>
+            <input
+              type="number"
+              id="min_support"
+              value="0.6"
+              step="0.01"
+              min="0"
+              max="1"
+            />
+          </div>
+
+          <div class="form-group">
+            <label for="min_confidence">Minimum Confidence (0-1):</label>
+            <input
+              type="number"
+              id="min_confidence"
+              value="0.8"
+              step="0.01"
+              min="0"
+              max="1"
+            />
+          </div>
+        </div>
+
+        <button id="runBtn" class="btn-primary">
+          <span>Run Apriori</span>
+        </button>
+      </div>
+
+      <div id="loadingSpinner" class="loading-spinner hidden">
+        <div class="spinner"></div>
+        <p>Processing data...</p>
+      </div>
+
+      <div id="resultsSection" class="results-section hidden">
+        <h2>Results</h2>
+
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="itemsets">
+            Frequent Itemsets
+          </button>
+          <button class="tab-btn" data-tab="rules">Association Rules</button>
+          <button class="tab-btn" data-tab="stats">Statistics</button>
+          <button class="tab-btn" data-tab="chart">Support Chart</button>
+        </div>
+
+        <div id="itemsets" class="tab-content active">
+          <div id="itemsetsContainer"></div>
+        </div>
+
+        <div id="rules" class="tab-content">
+          <div id="rulesContainer"></div>
+        </div>
+
+        <div id="stats" class="tab-content">
+          <div id="statsContainer"></div>
+        </div>
+
+        <div id="chart" class="tab-content">
+          <div style="padding: 20px">
+            <canvas id="supportChart"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div id="errorMessage" class="error-message hidden"></div>
+    </div>
+
+    <script>
+      document.getElementById("runBtn").addEventListener("click", async () => {
+        const min_support = parseFloat(
+          document.getElementById("min_support").value
+        );
+        const min_confidence = parseFloat(
+          document.getElementById("min_confidence").value
+        );
+
+        document.getElementById("loadingSpinner").classList.remove("hidden");
+        document.getElementById("resultsSection").classList.add("hidden");
+        document.getElementById("errorMessage").classList.add("hidden");
+
+        try {
+          const response = await fetch("/run_apriori", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ min_support, min_confidence }),
+          });
+
+          if (!response.ok) {
+            throw new Error(`HTTP error! status: ${response.status}`);
+          }
+
+          const data = await response.json();
+          displayResults(data, min_support, min_confidence);
+        } catch (err) {
+          showError("Error: " + err.message);
+        } finally {
+          document.getElementById("loadingSpinner").classList.add("hidden");
+        }
+      });
+
+      function displayResults(data, min_support, min_confidence) {
+        displayItemsets(data.frequent_itemsets);
+        displayRules(data.association_rules, min_confidence);
+        displayStats(data, min_support, min_confidence);
+        displaySupportChart(data.frequent_itemsets);
+
+        document.getElementById("resultsSection").classList.remove("hidden");
+      }
+
+      function displayItemsets(itemsets) {
+        const container = document.getElementById("itemsetsContainer");
+
+        if (!itemsets || itemsets.length === 0) {
+          container.innerHTML =
+            "<p class='no-data'>No frequent itemsets found.</p>";
+          return;
+        }
+
+        let html = '<div class="itemsets-grid">';
+
+        const groupedBySize = {};
+        itemsets.forEach((item) => {
+          if (!groupedBySize[item.size]) {
+            groupedBySize[item.size] = [];
+          }
+          groupedBySize[item.size].push(item);
+        });
+
+        Object.keys(groupedBySize)
+          .sort((a, b) => a - b)
+          .forEach((size) => {
+            html += `<div class="itemset-section">
+              <h3>Itemsets of Size ${size}</h3>
+              <div class="itemsets-list">`;
+
+            groupedBySize[size].forEach((item) => {
+              const itemsStr = item.items.join(", ");
+              html += `
+                <div class="itemset-card">
+                  <div class="itemset-items">{${itemsStr}}</div>
+                  <div class="itemset-support">Support Count: <strong>${item.support_count}</strong></div>
+                </div>`;
+            });
+
+            html += "</div></div>";
+          });
+
+        html += "</div>";
+        container.innerHTML = html;
+      }
+
+      function displayRules(rules, min_confidence) {
+        const container = document.getElementById("rulesContainer");
+
+        if (!rules || rules.length === 0) {
+          container.innerHTML =
+            "<p class='no-data'>No association rules found.</p>";
+          return;
+        }
+
+        const strongRules = rules.filter((r) => r.strong);
+        const weakRules = rules.filter((r) => !r.strong);
+
+        let html = "";
+
+        if (strongRules.length > 0) {
+          html += '<div class="rules-section strong-rules">';
+          html +=
+            "<h3>✓ Strong Rules (Confidence > " +
+            min_confidence.toFixed(2) +
+            ")</h3>";
+          html += '<div class="rules-list">';
+
+          strongRules.forEach((rule) => {
+            html += createRuleCard(rule, true);
+          });
+
+          html += "</div></div>";
+        }
+
+        if (weakRules.length > 0) {
+          html += '<div class="rules-section weak-rules">';
+          html +=
+            "<h3>✗ Weak Rules (Confidence ≤ " +
+            min_confidence.toFixed(2) +
+            ")</h3>";
+          html += '<div class="rules-list">';
+
+          weakRules.forEach((rule) => {
+            html += createRuleCard(rule, false);
+          });
+
+          html += "</div></div>";
+        }
+
+        container.innerHTML = html;
+      }
+
+      function createRuleCard(rule, isStrong) {
+        const xStr = rule.X.join(", ");
+        const yStr = rule.Y.join(", ");
+        const className = isStrong ? "rule-card strong" : "rule-card weak";
+
+        return `
+          <div class="${className}">
+            <div class="rule-formula">{${xStr}} ⟹ {${yStr}}</div>
+            <div class="rule-metrics">
+              <span class="metric">
+                <span class="metric-label">Support:</span>
+                <span class="metric-value">${(rule.support * 100).toFixed(
+                  2
+                )}%</span>
+              </span>
+              <span class="metric">
+                <span class="metric-label">Confidence:</span>
+                <span class="metric-value">${(rule.confidence * 100).toFixed(
+                  2
+                )}%</span>
+              </span>
+              <span class="metric">
+                <span class="metric-label">Lift:</span>
+                <span class="metric-value">${rule.lift.toFixed(2)}</span>
+              </span>
+            </div>
+          </div>
+        `;
+      }
+
+      function displayStats(data, min_support, min_confidence) {
+        const container = document.getElementById("statsContainer");
+
+        const totalFrequentItemsets = data.frequent_itemsets.length;
+        const totalRules = data.association_rules.length;
+        const strongRules = data.association_rules.filter(
+          (r) => r.strong
+        ).length;
+        const weakRules = totalRules - strongRules;
+
+        const avgConfidence =
+          totalRules > 0
+            ? data.association_rules.reduce((sum, r) => sum + r.confidence, 0) /
+              totalRules
+            : 0;
+
+        const avgLift =
+          totalRules > 0
+            ? data.association_rules.reduce((sum, r) => sum + r.lift, 0) /
+              totalRules
+            : 0;
+
+        const html = `
+          <div class="stats-grid">
+            <div class="stat-card">
+              <div class="stat-icon"></div>
+              <div class="stat-label">Total Frequent Itemsets</div>
+              <div class="stat-value">${totalFrequentItemsets}</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-icon"></div>
+              <div class="stat-label">Total Association Rules</div>
+              <div class="stat-value">${totalRules}</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-icon"></div>
+              <div class="stat-label">Strong Rules</div>
+              <div class="stat-value">${strongRules}</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-icon"></div>
+              <div class="stat-label">Weak Rules</div>
+              <div class="stat-value">${weakRules}</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-icon"></div>
+              <div class="stat-label">Avg Confidence</div>
+              <div class="stat-value">${(avgConfidence * 100).toFixed(2)}%</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-icon"></div>
+              <div class="stat-label">Avg Lift</div>
+              <div class="stat-value">${avgLift.toFixed(2)}</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-icon"></div>
+              <div class="stat-label">Min Support</div>
+              <div class="stat-value">${(min_support * 100).toFixed(0)}%</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-icon"></div>
+              <div class="stat-label">Min Confidence</div>
+              <div class="stat-value">${(min_confidence * 100).toFixed(
+                0
+              )}%</div>
+            </div>
+          </div>
+        `;
+
+        container.innerHTML = html;
+      }
+
+      function showError(message) {
+        const errorDiv = document.getElementById("errorMessage");
+        errorDiv.textContent = message;
+        errorDiv.classList.remove("hidden");
+      }
+
+      let supportChart = null;
+
+      function displaySupportChart(itemsets) {
+        if (!itemsets || itemsets.length === 0) {
+          return;
+        }
+
+        const sortedItemsets = [...itemsets]
+          .sort((a, b) => b.support_count - a.support_count)
+          .slice(0, 15);
+
+        const labels = sortedItemsets.map((item) => {
+          const itemsStr = item.items.join(", ");
+          return `{${itemsStr}}`;
+        });
+
+        const data = sortedItemsets.map((item) => item.support_count);
+
+        const ctx = document.getElementById("supportChart").getContext("2d");
+
+        // Destroy previous chart if exists
+        if (supportChart) {
+          supportChart.destroy();
+        }
+
+        supportChart = new Chart(ctx, {
+          type: "bar",
+          data: {
+            labels: labels,
+            datasets: [
+              {
+                label: "Support Count",
+                data: data,
+                backgroundColor: "rgba(54, 162, 235, 0.6)",
+                borderColor: "rgba(54, 162, 235, 1)",
+                borderWidth: 1,
+              },
+            ],
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: true,
+            plugins: {
+              legend: {
+                display: true,
+                position: "top",
+              },
+              title: {
+                display: true,
+                text: "Top 15 Frequent Itemsets by Support Count",
+                font: {
+                  size: 16,
+                },
+              },
+            },
+            scales: {
+              y: {
+                beginAtZero: true,
+                ticks: {
+                  stepSize: 1,
+                },
+                title: {
+                  display: true,
+                  text: "Support Count",
+                },
+              },
+              x: {
+                ticks: {
+                  maxRotation: 45,
+                  minRotation: 45,
+                },
+                title: {
+                  display: true,
+                  text: "Itemsets",
+                },
+              },
+            },
+          },
+        });
+      }
+
+      document.querySelectorAll(".tab-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const tabName = btn.getAttribute("data-tab");
+
+          document
+            .querySelectorAll(".tab-btn")
+            .forEach((b) => b.classList.remove("active"));
+          document
+            .querySelectorAll(".tab-content")
+            .forEach((c) => c.classList.remove("active"));
+
+          btn.classList.add("active");
+          document.getElementById(tabName).classList.add("active");
+        });
+      });
+    </script>
+  </body>
+</html>
